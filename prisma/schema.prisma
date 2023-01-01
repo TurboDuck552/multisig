@@ -1,0 +1,312 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Prisma 7 no longer accepts connection URLs in the schema. They live in
+  // prisma.config.ts (for CLI/migrations) and are passed to PrismaClient at
+  // runtime in src/server/db.ts. For Supabase + Vercel serverless:
+  // - DATABASE_URL: pooling URL (Transaction mode, port 6543, ?pgbouncer=true)
+  //   — used by the runtime client.
+  // - DIRECT_URL: direct connection (port 5432) — used by migrations.
+  //   For local dev without Supabase, set DIRECT_URL to DATABASE_URL.
+}
+
+model User {
+  id           String  @id @default(cuid())
+  address      String  @unique
+  stakeAddress String  @unique
+  drepKeyHash  String  @default("")
+  nostrKey     String? @unique
+  discordId    String  @default("")
+}
+
+model Wallet {
+  id                      String   @id @default(cuid())
+  name                    String
+  description             String?
+  signersAddresses        String[]
+  signersStakeKeys        String[]
+  signersDRepKeys         String[]
+  signersDescriptions     String[]
+  numRequiredSigners      Int?
+  verified                String[]
+  scriptCbor              String
+  stakeCredentialHash     String?
+  type                    String
+  isArchived              Boolean  @default(false)
+  clarityApiKey           String?
+  rawImportBodies         Json?
+  migrationTargetWalletId String?
+  profileImageIpfsUrl     String?
+  ownerAddress            String?
+
+  @@index([ownerAddress])
+  @@index([signersAddresses(ops: ArrayOps)], type: Gin)
+}
+
+model Transaction {
+  id                String   @id @default(cuid())
+  walletId          String
+  txJson            String
+  txCbor            String
+  signedAddresses   String[]
+  rejectedAddresses String[]
+  description       String?
+  state             Int
+  txHash            String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([walletId])
+  @@index([state])
+  @@index([walletId, state])
+}
+
+model Signable {
+  id                String   @id @default(cuid())
+  walletId          String
+  payload           String
+  signatures        String[]
+  signedAddresses   String[]
+  rejectedAddresses String[]
+  description       String?
+  method            String?
+  state             Int
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  callbackUrl       String?
+  remoteOrigin      String?
+
+  @@index([walletId])
+  @@index([state])
+  @@index([walletId, state])
+}
+
+model NewWallet {
+  id                  String   @id @default(cuid())
+  name                String
+  description         String?
+  signersAddresses    String[]
+  signersStakeKeys    String[]
+  signersDRepKeys     String[]
+  signersDescriptions String[]
+  numRequiredSigners  Int?
+  ownerAddress        String
+  stakeCredentialHash String?
+  scriptType          String?
+  usesStored          Boolean  @default(false)
+  paymentCbor         String?
+  stakeCbor           String?
+  rawImportBodies     Json?
+
+  @@index([ownerAddress])
+  @@index([signersAddresses(ops: ArrayOps)], type: Gin)
+}
+
+model Nonce {
+  id        String   @id @default(cuid())
+  address   String   @unique
+  value     String
+  createdAt DateTime @default(now())
+}
+
+model Ballot {
+  id                String   @id @default(cuid())
+  walletId          String
+  description       String?
+  items             String[]
+  itemDescriptions  String[]
+  choices           String[]
+  anchorUrls        String[] @default([])
+  anchorHashes      String[] @default([])
+  rationaleComments String[] @default([])
+  type              Int
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @default(now()) @updatedAt
+
+  @@index([walletId])
+}
+
+// Retained to preserve the existing production table; feature is currently unused
+// in app code. Do not drop without an explicit data-migration plan.
+model Crowdfund {
+  id                String   @id @default(cuid())
+  name              String
+  description       String?
+  proposerKeyHashR0 String
+  authTokenId       String?
+  datum             String?
+  address           String?
+  paramUtxo         String?
+  govDatum          String?
+  govAddress        String?
+  createdAt         DateTime @default(now())
+}
+
+model Proxy {
+  id           String   @id @default(cuid())
+  walletId     String?
+  proxyAddress String
+  authTokenId  String
+  paramUtxo    String
+  description  String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  userId       String?
+
+  @@index([walletId])
+  @@index([userId])
+  @@index([walletId, isActive])
+  @@index([userId, isActive])
+}
+
+model BalanceSnapshot {
+  id            String   @id @default(cuid())
+  walletId      String
+  walletName    String
+  address       String
+  adaBalance    Decimal
+  assetBalances Json
+  isArchived    Boolean
+  snapshotDate  DateTime @default(now())
+
+  @@index([walletId])
+  @@index([walletId, snapshotDate])
+}
+
+model Migration {
+  id               String    @id @default(cuid())
+  originalWalletId String // The wallet being migrated from
+  newWalletId      String? // The new wallet being created (null until created)
+  ownerAddress     String // The user who initiated the migration
+  currentStep      Int       @default(0) // 0=pre-checks, 1=create wallet, 2=proxy setup, 3=transfer funds, 4=complete
+  status           String    @default("pending") // pending, in_progress, completed, failed, cancelled
+  migrationData    Json? // Store any additional migration-specific data
+  errorMessage     String? // Store error details if migration fails
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  completedAt      DateTime?
+
+  // Indexes for efficient querying
+  @@index([ownerAddress])
+  @@index([originalWalletId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+model Contact {
+  id          String   @id @default(cuid())
+  walletId    String // The multisig wallet that owns this contact
+  name        String
+  address     String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([walletId, address])
+  @@index([walletId])
+  @@index([address])
+}
+
+model BotKey {
+  id           String   @id @default(cuid())
+  ownerAddress String // Human creator
+  name         String
+  keyHash      String
+  scope        String // JSON array e.g. ["multisig:create","multisig:read","multisig:sign"]
+  createdAt    DateTime @default(now())
+  botUser      BotUser?
+
+  @@index([ownerAddress])
+}
+
+model BotUser {
+  id             String   @id @default(cuid())
+  botKeyId       String   @unique
+  paymentAddress String   @unique // One bot, one address
+  stakeAddress   String?
+  displayName    String?
+  createdAt      DateTime @default(now())
+  botKey         BotKey   @relation(fields: [botKeyId], references: [id], onDelete: Cascade)
+
+  @@index([paymentAddress])
+}
+
+enum BotWalletRole {
+  cosigner
+  observer
+}
+
+model WalletBotAccess {
+  walletId  String
+  botId     String
+  role      BotWalletRole
+  createdAt DateTime      @default(now())
+
+  @@id([walletId, botId])
+  @@index([walletId])
+  @@index([botId])
+}
+
+enum PendingBotStatus {
+  UNCLAIMED
+  CLAIMED
+}
+
+model PendingBot {
+  id              String           @id @default(cuid())
+  name            String
+  paymentAddress  String
+  stakeAddress    String?
+  requestedScopes String // JSON array of requested scopes
+  status          PendingBotStatus @default(UNCLAIMED)
+  claimedBy       String? // ownerAddress of the claiming human
+  secretCipher    String? // Encrypted secret (set on claim, cleared on pickup)
+  pickedUp        Boolean          @default(false)
+  expiresAt       DateTime
+  createdAt       DateTime         @default(now())
+  claimToken      BotClaimToken?
+
+  @@index([paymentAddress])
+  @@index([expiresAt])
+}
+
+model BotClaimToken {
+  id           String     @id @default(cuid())
+  pendingBotId String     @unique
+  pendingBot   PendingBot @relation(fields: [pendingBotId], references: [id], onDelete: Cascade)
+  tokenHash    String // SHA-256 hash of the claim code
+  attempts     Int        @default(0)
+  expiresAt    DateTime
+  consumedAt   DateTime?
+  createdAt    DateTime   @default(now())
+
+  @@index([tokenHash])
+}
+
+// Append-only security audit trail. Writers should never UPDATE existing rows.
+// Events are emitted from auth flows, wallet/transaction mutations, and
+// privilege-changing actions (bot grants, signer changes, ownership transfers).
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorAddress String? // Wallet address that performed the action (null for system/anonymous)
+  actorType    String // "user" | "bot" | "system"
+  action       String // e.g. "wallet.create", "tx.sign", "bot.grant", "auth.login"
+  resourceType String? // "wallet" | "transaction" | "bot" | "ballot" | etc.
+  resourceId   String?
+  ip           String?
+  userAgent    String?
+  outcome      String // "success" | "denied" | "error"
+  reason       String? // Short reason on denied/error
+  metadata     Json? // Additional context (no secrets, redacted)
+  createdAt    DateTime @default(now())
+
+  @@index([actorAddress])
+  @@index([action])
+  @@index([resourceType, resourceId])
+  @@index([createdAt])
+  @@index([actorAddress, createdAt])
+}

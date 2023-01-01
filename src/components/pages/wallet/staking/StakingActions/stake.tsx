@@ -1,0 +1,131 @@
+import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Loader } from "lucide-react";
+import { StakingInfo } from "../stakingInfoCard";
+import { Wallet } from "@/types/wallet";
+import { UTxO } from "@meshsdk/core";
+import { MultisigWallet } from "@/utils/multisigSDK";
+import { ToastAction } from "@radix-ui/react-toast";
+import { toast } from "@/hooks/use-toast";
+import { getTxBuilder } from "@/utils/get-tx-builder";
+import useTransaction from "@/hooks/useTransaction";
+import { buildStakingActionConfigs, type StakingActionUi } from "@/utils/stakingCertificates";
+
+type StakingAction = StakingActionUi;
+
+export default function StakeButton({
+  stakingInfo,
+  appWallet,
+  mWallet,
+  utxos,
+  network,
+  poolHex,
+  action,
+}: {
+  stakingInfo: StakingInfo;
+  appWallet: Wallet;
+  mWallet: MultisigWallet;
+  utxos: UTxO[];
+  network: number;
+  poolHex: string;
+  action: StakingAction;
+}) {
+  const { newTransaction } = useTransaction();
+  const [loading, setLoading] = useState(false);
+
+  async function handleStake() {
+    setLoading(true);
+    try {
+      if (!mWallet) throw new Error("Multisig Wallet could not be built.");
+      
+      const rewardAddress = mWallet.getStakeAddress();
+      if (!rewardAddress) throw new Error("Reward Address could not be built.");
+
+      // For wallets with rawImportBodies, use stored stake script
+      // Otherwise, derive from MultisigWallet
+      const stakingScript = appWallet.stakeScriptCbor || mWallet.getStakingScript();
+      if (!stakingScript) throw new Error("Staking Script could not be built.");
+
+      const txBuilder = await getTxBuilder(network);
+      const selectedUtxos = utxos;
+
+      for (const utxo of selectedUtxos) {
+        txBuilder
+          .txIn(
+            utxo.input.txHash,
+            utxo.input.outputIndex,
+            utxo.output.amount,
+            utxo.output.address,
+          )
+          .txInScript(appWallet.scriptCbor);
+      }
+
+      const actionConfigs = buildStakingActionConfigs({
+        txBuilder,
+        rewardAddress,
+        stakingScript,
+        poolHex,
+        rewards: stakingInfo.rewards,
+      });
+      const actionConfig = actionConfigs[action];
+
+      actionConfig.execute();
+
+      txBuilder.changeAddress(appWallet.address);
+
+      await newTransaction({
+        txBuilder,
+        description: actionConfig.description,
+      });
+
+      toast({
+        title: actionConfig.successTitle,
+        description: actionConfig.successMessage,
+        duration: 5000,
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message.includes("User rejected transaction")
+      ) {
+        toast({
+          title: "Transaction Aborted",
+          description: "You canceled the transaction.",
+          duration: 5000,
+        });
+      } else {
+        toast({
+          title: "Transaction Failed",
+          description: `Error: ${error}`,
+          duration: 10000,
+          action: (
+            <ToastAction
+              altText="Copy error"
+              onClick={() => {
+                navigator.clipboard.writeText(JSON.stringify(error));
+                toast({
+                  title: "Error Copied",
+                  description: "Error details copied to clipboard.",
+                  duration: 5000,
+                });
+              }}
+            >
+              Copy Error
+            </ToastAction>
+          ),
+          variant: "destructive",
+        });
+        console.error("Transaction error:", error);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <Button variant="outline" onClick={handleStake} disabled={loading}>
+      {loading ? <Loader className="mr-2 h-4 w-4 animate-spin" /> : null}
+      {action.charAt(0).toUpperCase() + action.slice(1)}
+    </Button>
+  );
+}

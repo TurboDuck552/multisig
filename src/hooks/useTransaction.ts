@@ -1,0 +1,175 @@
+import { api } from "@/utils/api";
+import { useToast } from "./use-toast";
+import { useCallback } from "react";
+import { useSiteStore } from "@/lib/zustand/site";
+import useAppWallet from "./useAppWallet";
+import { MeshTxBuilder } from "@meshsdk/core";
+import useActiveWallet from "./useActiveWallet";
+import {
+  filterWitnessesToScripts,
+  mergeSignerWitnesses,
+  shouldSubmitMultisigTx,
+  submitTxWithScriptRecovery,
+} from "@/utils/txSignUtils";
+import { completeTxWithFreshCostModels } from "@/lib/completeTxWithFreshCostModels";
+import { getProvider } from "@/utils/get-provider";
+
+export default function useTransaction() {
+  const ctx = api.useUtils();
+  const { toast } = useToast();
+  const { activeWallet, userAddress } = useActiveWallet();
+  const setLoading = useSiteStore((state) => state.setLoading);
+  const network = useSiteStore((state) => state.network);
+  const { appWallet } = useAppWallet();
+
+  const { mutateAsync: createTransaction } =
+    api.transaction.createTransaction.useMutation({
+      onMutate: async (newTransaction) => {
+        // Cancel any outgoing refetches
+        await ctx.transaction.getPendingTransactions.cancel({ walletId: newTransaction.walletId });
+        await ctx.transaction.getAllTransactions.cancel({ walletId: newTransaction.walletId });
+
+        // Snapshot the previous value
+        const previousPending = ctx.transaction.getPendingTransactions.getData({ walletId: newTransaction.walletId });
+        const previousAll = ctx.transaction.getAllTransactions.getData({ walletId: newTransaction.walletId });
+
+        // Optimistically update pending transactions
+        ctx.transaction.getPendingTransactions.setData(
+          { walletId: newTransaction.walletId },
+          (old) => {
+            if (!old) return old;
+            const optimisticTx = {
+              id: `temp-${Date.now()}`,
+              walletId: newTransaction.walletId,
+              txJson: newTransaction.txJson,
+              signedAddresses: newTransaction.signedAddresses,
+              txCbor: newTransaction.txCbor,
+              state: newTransaction.state,
+              description: newTransaction.description ?? null,
+              txHash: newTransaction.txHash ?? null,
+              rejectedAddresses: [] as string[],
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            };
+            return [optimisticTx, ...old];
+          }
+        );
+
+        return { previousPending, previousAll };
+      },
+      onError: (err, newTransaction, context) => {
+        // Rollback on error
+        if (context?.previousPending) {
+          ctx.transaction.getPendingTransactions.setData(
+            { walletId: newTransaction.walletId },
+            context.previousPending
+          );
+        }
+        if (context?.previousAll) {
+          ctx.transaction.getAllTransactions.setData(
+            { walletId: newTransaction.walletId },
+            context.previousAll
+          );
+        }
+        console.error("createTransaction", err);
+      },
+      onSuccess: async (data, variables) => {
+        // Invalidate to refetch with real data
+        void ctx.transaction.getPendingTransactions.invalidate({ walletId: variables.walletId });
+        void ctx.transaction.getAllTransactions.invalidate({ walletId: variables.walletId });
+      },
+    });
+
+  const newTransaction = useCallback(
+    async (data: {
+      txBuilder: MeshTxBuilder;
+      description?: string;
+      toastMessage?: string;
+      metadataValue?: {
+        label: string;
+        value: string;
+      };
+    }) => {
+      if (!appWallet) throw new Error("No wallet");
+      if (!userAddress) throw new Error("No user address");
+
+      if (data.metadataValue) {
+        let value: string | string[] = data.metadataValue.value;
+
+        if (value.length > 63) {
+          value = value.match(/.{1,63}/g)!;
+        }
+        data.txBuilder.metadataValue(data.metadataValue.label, {
+          msg: value,
+        });
+      }
+
+      const unsignedTx = await completeTxWithFreshCostModels(data.txBuilder, network);
+
+      if (!activeWallet) {
+        throw new Error("No wallet available for signing transaction");
+      }
+
+      const signerWitnessPayload = await activeWallet.signTx(unsignedTx, true);
+      const mergeResult = mergeSignerWitnesses(unsignedTx, signerWitnessPayload);
+      if (mergeResult.invalidVkeyPubKeysHex.length > 0) {
+        setLoading(false);
+        console.error(
+          "Wallet returned witness that does not verify against tx body hash",
+          { invalidVkeyPubKeysHex: mergeResult.invalidVkeyPubKeysHex },
+        );
+        toast({
+          title: "Signature mismatch",
+          description:
+            "Your wallet's signature doesn't match this transaction's body. The Cardano SDK and your wallet disagree on CBOR encoding. Try a different wallet, or report this with the failing pubkey (see browser console).",
+          duration: 10000,
+          variant: "destructive",
+        });
+        return;
+      }
+      let signedTx = filterWitnessesToScripts(mergeResult.txHex);
+
+      const signedAddresses = [];
+      signedAddresses.push(userAddress);
+
+      let txHash = undefined;
+
+      //Todo refactor to as util with Signable.
+
+      const submitTx = shouldSubmitMultisigTx(appWallet, signedAddresses.length);
+
+      if (submitTx) {
+        const blockchainProvider = getProvider(network);
+        const submitResult = await submitTxWithScriptRecovery({
+          txHex: signedTx,
+          submitter: blockchainProvider,
+          appWallet,
+          network,
+        });
+        txHash = submitResult.txHash;
+        signedTx = submitResult.txHex;
+      }
+
+      await createTransaction({
+        walletId: appWallet.id,
+        txJson: JSON.stringify(data.txBuilder.meshTxBuilderBody),
+        txCbor: signedTx,
+        signedAddresses: signedAddresses,
+        state: submitTx ? 1 : 0,
+        description: data.description,
+        txHash: txHash,
+      });
+
+      setLoading(false);
+
+      toast({
+        title: "Transaction Created",
+        description: data.toastMessage ?? "Your transaction has been created",
+        duration: 10000,
+      });
+    },
+    [appWallet, userAddress, activeWallet, createTransaction, setLoading, toast, network],
+  );
+
+  return { newTransaction };
+}
