@@ -111,7 +111,7 @@
     "@types/jest": "^30.0.0",
     "@types/jsonld": "^1.5.15",
     "@types/jsonwebtoken": "^9.0.9",
-    "@types/node": "^20.14.10",
+    "@types/node": "^25.9.2",
     "@types/papaparse": "^5.3.16",
     "@types/pg": "^8.20.0",
     "@types/react": "^19.2.1",
